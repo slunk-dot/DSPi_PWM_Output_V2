@@ -55,6 +55,9 @@
 #include "tusb.h"
 #include "pico/binary_info.h"
 #include "build_info.h"
+#include "pwm_output.h"
+#include "dspi_log.h"
+
 
 // Same stamp REQ_GET_BUILD_INFO reports, embedded in the UF2's binary info
 // so `picotool info` can identify a build file or a BOOTSEL-mode device.
@@ -419,6 +422,7 @@ static bool process_type_switches(uint8_t change_mask, const uint8_t new_types[]
     extern uint8_t output_types[];
     extern audio_spdif_instance_t *spdif_instance_ptrs[];
     extern audio_i2s_instance_t *i2s_instance_ptrs[];
+    extern public_pwm_output_instance_t *pwm_instance_ptrs[];
     extern uint8_t output_pins[];
     extern bool i2s_mck_enabled;
     extern uint16_t i2s_mck_multiplier;
@@ -573,6 +577,9 @@ static bool process_type_switches(uint8_t change_mask, const uint8_t new_types[]
             audio_i2s_instance_t *inst = i2s_instance_ptrs[i];
             if (!inst || !inst->ring) continue;
             if (inst->enabled) audio_i2s_set_enabled(inst, false);
+	} else if (current_types[i] == OUTPUT_TYPE_PWM) {
+	    public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[i];
+            pwm_output_teardown(inst);	    
         } else {
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (!inst || !inst->ring) continue;
@@ -660,6 +667,21 @@ static bool process_type_switches(uint8_t change_mask, const uint8_t new_types[]
 
     // ---- Pass 2: Setup final types and enforce deterministic master/slave roles ----
     for (int i = 0; i < NUM_SPDIF_INSTANCES; i++) {
+       if (target_types[i] == OUTPUT_TYPE_PWM) { 		       
+       		public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[i];
+		pwm_output_config_t config = {.audio_pin_base = output_pins[i], 
+						.dma_channel = i,
+					        .dma_reload_channel = OUTPUT_SLOT_RELOAD_DMA_BASE + i, 	
+						.instance_num = i,
+					        .pre_emp_freq = 3200.0f,
+					        .ring_base = slot_ring_store[i],
+						.type = 5 };
+					        //.type = (1 << 7) | (1 << 6) };
+						//.type = (1 << 7)};	
+		pwm_output_setup(inst, output_rate_hz, &config);
+	}
+
+
         bool had_i2s = (current_types[i] == OUTPUT_TYPE_I2S);
         bool want_i2s = (target_types[i] == OUTPUT_TYPE_I2S);
 
@@ -693,7 +715,7 @@ static bool process_type_switches(uint8_t change_mask, const uint8_t new_types[]
                     printf("Slot %d %s I2S master\n", i, want_master ? "promoted to" : "demoted to");
                 }
             }
-        } else if (had_i2s || spdif_rebuild[i]) {
+        } else if ((had_i2s || spdif_rebuild[i]) && (target_types[i] != OUTPUT_TYPE_PWM)) {
             // I2S → SPDIF (the Pass 1 I2S teardown released DMA channel i and
             // PIO SM i) or an encoder flip: fully re-set-up the S/PDIF instance
             // on the same channel/SM (mirrors boot).
@@ -710,7 +732,7 @@ static bool process_type_switches(uint8_t change_mask, const uint8_t new_types[]
             };
             audio_spdif_setup(spdif_inst, output_rate_hz, &spdif_cfg);
             if (had_i2s) memset(i2s_instance_ptrs[i], 0, sizeof(audio_i2s_instance_t));
-        } else {
+        } else if (target_types[i] != OUTPUT_TYPE_PWM) {
             // SPDIF stays SPDIF: claim a moved pin (the old one was released above).
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (inst && inst->ring && inst->pin != output_pins[i])
@@ -859,6 +881,10 @@ static void process_pin_changes(uint8_t mask) {
             audio_i2s_instance_t *inst = i2s_instance_ptrs[i];
             if (inst && inst->ring && inst->data_pin != output_pins[i])
                 audio_i2s_change_data_pin(inst, output_pins[i]);
+	} else if (output_types[i] == OUTPUT_TYPE_PWM) {
+	    public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[i];	
+	    if (inst && inst->audio_pin_base != output_pins[i])
+	        pwm_output_change_pin(inst, output_pins[i]);	    
         } else {
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (inst && inst->ring && inst->pin != output_pins[i])
@@ -1070,10 +1096,12 @@ static bool pipeline_fade_to_silence_poll(void) {
         fade_drain_armed = true;
     }
 
-    if (!output_rings_silence_mark_reached()) return false;
-
+    if (!output_rings_silence_mark_reached()) {
+	    return false;
+    }
     pipeline_latch_mute_silence();
     pipeline_wire_silent = true;
+    pwm_outputs_reset_and_mute();
     return true;
 }
 
@@ -1138,7 +1166,7 @@ static void prepare_pipeline_reset(uint32_t mute_samples) {
     // engaged while the signal is still at full level cuts the very ramp it
     // exists to cover, and the step reappears when the pin deasserts.
     dac_hw_mute_assert();
-
+    pwm_outputs_reset_and_mute();
     // preset_loading must outlive any pending hardware-mute hold.  The soft
     // envelope (update_preset_mute_envelope) auto-clears preset_loading after
     // preset_mute_counter samples, and the SPDIF/ADAT/I2S-slave prefill
@@ -1216,6 +1244,7 @@ static void prepare_pipeline_reset(uint32_t mute_samples) {
 static bool pipeline_reset_ready(void) {
     if (!pipeline_fade_to_silence_poll()) return false;
     dac_hw_mute_assert();
+    pwm_outputs_reset_and_mute();
     return dac_hw_mute_hold_elapsed();
 }
 
@@ -1435,6 +1464,7 @@ static void complete_pipeline_reset(void) {
     // widening the IRQ-disabled section.
     adat_output_resync();
 #endif
+    pwm_outputs_reset_and_mute();
 }
 
 // Disable all outputs, stop their DMA and reset their rings. Outputs stay
@@ -1478,6 +1508,7 @@ static void enable_outputs_in_sync(void) {
 
     // Synchronized single-mask start for both types; slave-mode LRCLK
     // gating is handled inside (see start_output_slots_in_sync).
+    pwm_dma_run_all();
     start_output_slots_in_sync(spdif_sync, spdif_count, i2s_sync, i2s_count);
 
     restore_interrupts(flags);
@@ -1489,6 +1520,7 @@ static void enable_outputs_in_sync(void) {
 #if PICO_RP2350
     adat_output_resync();
 #endif
+    //pwm_outputs_reset_and_mute();
 }
 
 // Flash writes stall the main loop for tens of milliseconds.  Bracket every
@@ -1689,7 +1721,7 @@ void core0_init() {
     }
 
     // RP2350: 307.2MHz (VCO 1536 / 5 / 1) — integer SPDIF/I2S dividers at 48kHz
-    vreg_set_voltage(VREG_VOLTAGE_1_15);
+    vreg_set_voltage(VREG_VOLTAGE_1_20);
     busy_wait_ms(10);
 
     if (!set_sys_clock_hz(307200000, false)) {
@@ -1826,9 +1858,10 @@ void core0_init() {
         core1_mode = any_eq_output ? CORE1_MODE_EQ_WORKER : CORE1_MODE_IDLE;
         pdm_set_enabled(false);
     }
+#endif
+    core1_mode = CORE1_MODE_EQ_WORKER;
 
     multicore_launch_core1(pdm_core1_entry);
-#endif
 
     // Initialize SPDIF RX subsystem (no PIO/DMA resources claimed yet)
     spdif_input_init();
@@ -1942,9 +1975,14 @@ int main(void) {
 #if !PICO_RP2350
     set_sys_clock_pll(1536000000, 4, 2);
 #endif
-
+    //#define SCB_FPCCR      ((volatile uint32_t*)(0xE000EF34))
+    //#define FPCCR_LSPEN_Msk (1UL << 30)
+    //*SCB_FPCCR &= ~FPCCR_LSPEN_Msk;
+    set_sys_clock_hz(307200000, false);
+    stdio_init_all();
     core0_init();
 
+    sleep_ms(1);
     // Enable watchdog
     watchdog_enable(8000, 1);
 

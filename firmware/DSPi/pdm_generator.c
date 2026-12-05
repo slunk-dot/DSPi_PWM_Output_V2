@@ -18,6 +18,7 @@
 #include "hardware/timer.h"
 #include "hardware/sync.h"
 #include "pico/multicore.h"
+#include "pwm_output.h"
 
 // ----------------------------------------------------------------------------
 // DATA STRUCTURES
@@ -53,6 +54,7 @@ static volatile bool pdm_hw_active = false;
 // Core 1 mode and EQ worker handshake
 volatile Core1Mode core1_mode = CORE1_MODE_IDLE;
 Core1EqWork core1_eq_work = {0};
+volatile bool pwm_do_work = false;
 
 // DMA write index snapshot for buffer stats (written by Core 1, read by Core 0)
 static volatile uint32_t pdm_stats_write_idx = 0;
@@ -540,15 +542,25 @@ static void __not_in_flash_func(pdm_processing_loop)() {
 static void __not_in_flash_func(eq_worker_loop)() {
     c1eq_load_q8 = 0;
 
-    while (core1_mode == CORE1_MODE_EQ_WORKER) {
+    //while (core1_mode == CORE1_MODE_EQ_WORKER) {
+    while(1) {
         // Wait for work from Core 0
-        while (!core1_eq_work.work_ready) {
+        while (!core1_eq_work.work_ready && !pwm_do_work) {
             if (core1_mode != CORE1_MODE_EQ_WORKER) return;
             __wfe();
         }
         __dmb();
 
         uint32_t work_start = time_us_32();
+	if(pwm_do_work) {
+		pwm_outputs_do_work();
+		pwm_do_work = false;
+	}
+	if(!core1_eq_work.work_ready) { 
+	    __dmb();
+            core1_eq_work.work_done = true;
+            __sev();
+	}	
 
         // Read work descriptor — vol_mul_start / vol_mul_step encode the
         // shared per-sample ramp (see audio_pipeline.c).
@@ -709,17 +721,12 @@ static void __not_in_flash_func(eq_worker_loop)() {
             int32_t *out_ptr = core1_eq_work.spdif_out[p];
             int left_out = CORE1_EQ_FIRST_OUTPUT + p * 2;
             int right_out = left_out + 1;
+
             if (!matrix_mixer.outputs[left_out].enabled &&
                 !matrix_mixer.outputs[right_out].enabled) {
                 memset(out_ptr, 0, sample_count * 8);
                 continue;
             }
-            if (finalize_s24)
-                output_pair_interleave_s24(out_ptr, buf_out[left_out],
-                                           buf_out[right_out], sample_count);
-            else
-                output_pair_convert_interleave(out_ptr, buf_out[left_out],
-                                               buf_out[right_out], sample_count);
         }
 
         uint32_t work_end = time_us_32();
@@ -763,7 +770,7 @@ static void __not_in_flash_func(eq_worker_loop)() {
         __dmb();
 
         uint32_t work_start = time_us_32();
-
+	pwm_outputs_do_work();
         // Read work descriptor — vol_mul_start / vol_mul_step encode the
         // shared per-sample Q15 ramp (see audio_pipeline.c).
         int32_t (*buf_out)[192] = core1_eq_work.buf_out;
@@ -988,17 +995,19 @@ void __not_in_flash_func(pdm_core1_entry)() {
     multicore_lockout_victim_init();
 
     while (1) {
+	eq_worker_loop();
+        /*	
         switch (core1_mode) {
             case CORE1_MODE_PDM:
-                pdm_processing_loop();
+                //pdm_processing_loop();
                 break;
             case CORE1_MODE_EQ_WORKER:
-                eq_worker_loop();
                 break;
             default:
                 global_status.cpu1_load = 0;
                 __wfe();
                 break;
         }
+	*/
     }
 }

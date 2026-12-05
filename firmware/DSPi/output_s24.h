@@ -24,6 +24,23 @@
 #include <stdint.h>
 #include <math.h>
 
+#ifndef __vcvta_s32_f32
+inline int32_t __vcvta_s32_f32(float x) {
+    int32_t result;
+    __asm__ volatile (
+        "vcvta.s32.f32 s0, %1 \n\t"
+        "vmov %0, s0"
+        : "=r" (result)
+        : "t" (x)
+        : "s0"
+    );
+    return result;
+}
+#define __vcvta_s32_f32
+#endif
+
+
+
 typedef int32_t out_s24_t __attribute__((may_alias));
 
 static inline void output_block_to_s24_inplace(float *buf, uint32_t n) {
@@ -55,7 +72,7 @@ static inline void output_pair_convert_interleave(int32_t *out_ptr,
     for (uint32_t i = 0; i < n; i++) {
         float dl = fmaxf(-1.0f, fminf(1.0f, l[i]));
         float dr = fmaxf(-1.0f, fminf(1.0f, r[i]));
-        out_ptr[i*2]   = (int32_t)(dl * 8388607.0f);
-        out_ptr[i*2+1] = (int32_t)(dr * 8388607.0f);
+        out_ptr[i*2]   = __vcvta_s32_f32(dl * 8388607.0f);
+        out_ptr[i*2+1] = __vcvta_s32_f32(dr * 8388607.0f);
     }
 }

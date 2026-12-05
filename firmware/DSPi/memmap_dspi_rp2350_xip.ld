@@ -134,6 +134,9 @@ SECTIONS
         . = ALIGN(4);
     } > FLASH
 
+    INCLUDE "f_pwm_sections.ld"
+    INCLUDE "i_pwm_sections.ld"
+
     /* Note the boot2 section is optional, and should be discarded if there is
        no reference to it *inside* the binary, as it is not called by the
        bootrom. (The bootrom performs a simple best-effort XIP setup and

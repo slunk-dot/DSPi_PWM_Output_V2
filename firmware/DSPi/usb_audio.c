@@ -50,8 +50,9 @@
 #include "vendor_commands.h"
 #include "audio_input.h"
 #include "lg_sound_sync.h"
+#include "pwm_output.h"
 #include "loopback.h"   // DSPI_LOOPBACK capture driver (self-guarded; empty otherwise)
-
+#include "pwm_output.h"
 #include <stddef.h>  // offsetof
 
 // ----------------------------------------------------------------------------
@@ -324,7 +325,10 @@ void get_default_channel_name(int ch, uint8_t input_source,
     uint8_t type = (output_types && slot_idx < NUM_SPDIF_INSTANCES)
                        ? output_types[slot_idx]
                        : OUTPUT_TYPE_SPDIF;
-    const char *prefix = (type == OUTPUT_TYPE_I2S) ? "I2S" : "SPDIF";
+    const char *prefix = "";
+    if (type == OUTPUT_TYPE_I2S) prefix = "I2S";
+    if (type == OUTPUT_TYPE_SPDIF) prefix = "SPDIF";
+    if (type == OUTPUT_TYPE_PWM) prefix = "PWM";	
     snprintf(buf, PRESET_NAME_LEN, "%s %d %c",
              prefix, slot_idx + 1, (side == 0) ? 'L' : 'R');
 }
@@ -1139,6 +1143,9 @@ static void uac1_close_stream_eps(uint8_t rhport) {
 // Apply a new AS alt setting.  Alts: 0 = zero-bw; 1 = 2ch/16; 2 = 2ch/24;
 // and (RP2350 only) 3 = 4ch, 4 = 6ch, 5 = 8ch (all 48 kHz / 16-bit).
 static bool uac1_apply_alt(uint8_t rhport, uint8_t alt) {
+    if(!alt) {
+	    pwm_usb_mute();
+    }	    
 #if PICO_RP2350
     if (alt > 5) return false;   // alts 3/4/5 = 4/6/8-channel input (RP2350 only)
 #else
@@ -1528,6 +1535,9 @@ static void __not_in_flash_func(uac1_driver_sof)(uint8_t rhport, uint32_t frame_
     if (output_types[0] == OUTPUT_TYPE_I2S) {
         current_total = audio_i2s_ring_consumed_words(i2s_instance_ptrs[0]);
         rate_shift = 13;
+    } else if (output_types[0] == OUTPUT_TYPE_PWM) {
+	current_total = pwm_output_get_consumed_samples(public_pwm_output_instance_ptrs[0]);
+        rate_shift = 14;	
     } else {
         current_total = audio_spdif_ring_consumed_words(spdif_instance_ptrs[0]);
         rate_shift = 12;
@@ -1544,6 +1554,9 @@ static void __not_in_flash_func(uac1_driver_sof)(uint8_t rhport, uint32_t frame_
         fill_frames = (inst && inst->ring)
             ? inst->snap_produced_frames - inst->snap_consumed_frames
             : (uint32_t)spdif0_consumer_fill * 48u;
+    } else if (output_types[0] == OUTPUT_TYPE_PWM) {
+        public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[0];
+	fill_frames = pwm_output_get_queued_samples(inst, true);		
     } else {
         audio_spdif_instance_t *inst = spdif_instance_ptrs[0];
         fill_frames = (inst && inst->ring)

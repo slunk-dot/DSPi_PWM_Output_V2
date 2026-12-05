@@ -38,6 +38,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include "pwm_output.h"
 
 // Defined with the buffer statistics helpers below.
 static bool output_rings_pre_give(uint32_t frames);
@@ -298,7 +299,6 @@ void __not_in_flash_func(process_input_block)(uint32_t sample_count) {
     // outputs acquire a permanent content offset. Space only grows between
     // here and the writes, so early admission stays valid.
     bool rings_admit = output_rings_pre_give(sample_count);
-
     // Watermark tracking is diagnostic-only; run at lower cadence to keep
     // the packet callback lean under heavy DSP/output load.
     static uint8_t watermark_div = 0;
@@ -543,7 +543,7 @@ void __not_in_flash_func(process_input_block)(uint32_t sample_count) {
     limiter_packet_begin(sample_count,
                          vol_mul_master_start == 0.0f && vol_mul_master_target == 0.0f,
                          dual_core);
-
+    core1_eq_work.work_ready = false;
     if (dual_core) {
         // --- Dual-core path: Core 1 handles EQ+delay+SPDIF for outputs 2-7 ---
 
@@ -570,10 +570,12 @@ void __not_in_flash_func(process_input_block)(uint32_t sample_count) {
         core1_eq_work.spdif_out[1] = slot_stage[2];
         core1_eq_work.spdif_out[2] = slot_stage[3];
         core1_eq_work.work_done = false;
+	core1_eq_work.work_ready = true;
+    } 	
         __dmb();
-        core1_eq_work.work_ready = true;
+	pwm_do_work = true;
         __sev();
-
+    if (dual_core) {
         // ========== PASS 4.5: Crossfeed (per output pair, pre-EQ) ==========
         // Core 0 owns pair 0; Core 1 runs pairs 1-3 inside eq_worker_loop.
         // Pre-EQ so per-output (headphone) EQ shapes the post-crossfeed signal.
@@ -709,18 +711,22 @@ void __not_in_flash_func(process_input_block)(uint32_t sample_count) {
         // convert to S24 in place first, so ADAT always sees converted
         // samples; otherwise fuse convert+interleave and skip the in-place
         // pass.  Then S/PDIF pair 0.
-        if (finalize_s24) {
-            output_block_to_s24_inplace(buf_out[0], sample_count);
-            output_block_to_s24_inplace(buf_out[1], sample_count);
-        }
         if (!matrix_mixer.outputs[0].enabled && !matrix_mixer.outputs[1].enabled) {
-            memset(slot_stage[0], 0, sample_count * 8);
+	    if(output_types[0] != OUTPUT_TYPE_PWM) {	
+                memset(slot_stage[0], 0, sample_count * 8);
+            } else {
+                memset(buf_out[0], 0, sample_count * 4);
+                memset(buf_out[1], 0, sample_count * 4);
+            }    
         } else if (finalize_s24) {
-            output_pair_interleave_s24(slot_stage[0], buf_out[0], buf_out[1], sample_count);
+	    if(output_types[0] != OUTPUT_TYPE_PWM) {   
+                 output_pair_interleave_s24(slot_stage[0], buf_out[0], buf_out[1], sample_count);
+            }
         } else {
-            output_pair_convert_interleave(slot_stage[0], buf_out[0], buf_out[1], sample_count);
-        }
-
+	    if(output_types[0] != OUTPUT_TYPE_PWM) {   
+                 output_pair_convert_interleave(slot_stage[0], buf_out[0], buf_out[1], sample_count);
+            }
+	}
         // Wait for Core 1 (EQ + delay + S/PDIF for outputs 2-7)
         while (!core1_eq_work.work_done) {
             __wfe();
@@ -847,22 +853,22 @@ void __not_in_flash_func(process_input_block)(uint32_t sample_count) {
         // Finalize outputs 0-7 (see output_s24.h).  ADAT active: convert to
         // S24 in place first, so ADAT always sees converted samples; otherwise
         // fuse convert+interleave per pair and skip the in-place pass.
-        if (finalize_s24) {
-            for (int out = 0; out < NUM_SPDIF_INSTANCES * 2; out++)
-                output_block_to_s24_inplace(buf_out[out], sample_count);
-        }
         for (int pair = 0; pair < 4; pair++) {
             int left_ch = pair * 2;
             int right_ch = pair * 2 + 1;
             if (!matrix_mixer.outputs[left_ch].enabled && !matrix_mixer.outputs[right_ch].enabled) {
-                memset(slot_stage[pair], 0, sample_count * 8);
+		if(output_types[pair] != OUTPUT_TYPE_PWM) {    
+                	memset(slot_stage[pair], 0, sample_count * 8);
+		} else {
+			memset(buf_out[left_ch], 0, sample_count * 4);
+			memset(buf_out[right_ch], 0, sample_count * 4);
+		} 	
                 continue;
             }
             int32_t *out_ptr = slot_stage[pair];
-            if (finalize_s24)
-                output_pair_interleave_s24(out_ptr, buf_out[left_ch], buf_out[right_ch], sample_count);
-            else
+            if(output_types[pair] != OUTPUT_TYPE_PWM) {
                 output_pair_convert_interleave(out_ptr, buf_out[left_ch], buf_out[right_ch], sample_count);
+	    }	
         }
 
 #if ENABLE_SUB
@@ -1019,7 +1025,7 @@ void __not_in_flash_func(process_input_block)(uint32_t sample_count) {
     limiter_packet_begin(sample_count,
                          vol_mul_master_start_q15 == 0 && vol_mul_master_target == 0,
                          dual_core);
-
+    core1_eq_work.work_ready = false;
     if (dual_core) {
         // --- Dual-core path: Core 0 handles pair 1, Core 1 handles pair 2 ---
 
@@ -1042,11 +1048,13 @@ void __not_in_flash_func(process_input_block)(uint32_t sample_count) {
         core1_eq_work.subharm_flags = sh_flags;
         core1_eq_work.subharm_phase = sh_phase;
         core1_eq_work.spdif_out[0] = slot_stage[1];
+	core1_eq_work.work_ready = true;
+    }	
         core1_eq_work.work_done = false;
         __dmb();
-        core1_eq_work.work_ready = true;
+	pwm_do_work = true;
         __sev();
-
+    if (dual_core) {
         // ========== PASS 4.5: Crossfeed (per output pair, pre-EQ) ==========
         // Core 0 owns pair 0; Core 1 runs pair 1 inside eq_worker_loop.
         crossfeed_process_pairs(xf_coeffs, xf_mask, 0, 0, buf_out, sample_count);
@@ -1195,6 +1203,10 @@ void __not_in_flash_func(process_input_block)(uint32_t sample_count) {
             delay_write_idx = (delay_write_idx + sample_count) & MAX_DELAY_MASK;
         }
     } else {
+	while (!core1_eq_work.work_done) {
+	    __wfe();
+        }
+        __dmb();	
         // --- Single-core path: all outputs on Core 0 ---
         uint32_t saved_delay_write_idx = delay_write_idx;
 
@@ -1416,7 +1428,15 @@ static bool output_rings_pre_give(uint32_t frames) {
             deficit = (int32_t)(audio_i2s_ring_consumed_frames(inst)
                                 - inst->wr_frames);
             prewrite_fill = inst->recovery_prewrite_fill_frames;
+	} else if (output_types[i] == OUTPUT_TYPE_PWM) {
+	    public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[i];
+	    if(!pwm_output_get_running(inst)) continue;
+            uint32_t fill = pwm_output_get_queued_samples(inst, false);	    
+	    //deficit = OUTPUT_RING_TARGET_FILL_FRAMES - fill;
+	    deficit = -fill;
+	    prewrite_fill = fill;
         } else {
+	    continue;	
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (!inst || !inst->ring || !inst->enabled) continue;
             deficit = (int32_t)(audio_spdif_ring_consumed_frames(inst)
@@ -1448,6 +1468,9 @@ static bool output_rings_pre_give(uint32_t frames) {
                 audio_i2s_instance_t *inst = i2s_instance_ptrs[i];
                 if (inst && inst->ring && inst->enabled)
                     audio_i2s_ring_skip(inst, skip);
+	    } else if (output_types[i] == OUTPUT_TYPE_PWM) {
+		public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[i];
+		pwm_output_insert_silence(inst, skip);
             } else {
                 audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
                 if (inst && inst->ring && inst->enabled)
@@ -1481,6 +1504,10 @@ static bool output_rings_pre_give(uint32_t frames) {
             if ((uint32_t)fill + frames >
                 PICO_AUDIO_I2S_RING_FRAMES - PICO_AUDIO_I2S_ERASE_AHEAD)
                 return false;
+	 } else if (output_types[i] == OUTPUT_TYPE_PWM) {
+	        public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[i];
+                uint32_t free = pwm_output_get_max_take_samples(inst);  
+		if(free < frames) return false;		
         } else {
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (!inst || !inst->ring || !inst->enabled) continue;
@@ -1502,6 +1529,9 @@ static void output_rings_write_block(uint32_t frames) {
         if (output_types[i] == OUTPUT_TYPE_I2S) {
             audio_i2s_instance_t *inst = i2s_instance_ptrs[i];
             if (inst && inst->ring) audio_i2s_ring_write_s32(inst, slot_stage[i], frames);
+	} else if (output_types[i] == OUTPUT_TYPE_PWM) {
+            public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[i];		
+	    pwm_output_take_input(inst, buf_out[i * 2], buf_out[i * 2 + 1], frames);	
         } else {
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (inst && inst->ring) audio_spdif_ring_write_s32(inst, slot_stage[i], frames);
@@ -1527,7 +1557,14 @@ void output_rings_idle_pump(void) {
             audio_i2s_instance_t *inst = i2s_instance_ptrs[i];
             if (inst && inst->ring && inst->enabled &&
                 (int32_t)(inst->wr_frames - audio_i2s_ring_consumed_frames(inst)) < 240)
-                audio_i2s_ring_silence_pump(inst, 192u);
+    		    audio_i2s_ring_silence_pump(inst, 192u);
+	} else if (output_types[i] == OUTPUT_TYPE_PWM) {
+		public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[i];
+		if(inst && pwm_output_get_queued_samples(inst, false) < 240) {
+	            if(pwm_output_get_running(inst)) {
+		        pwm_output_insert_silence(inst, 192);
+		    }
+		}	
         } else {
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (inst && inst->ring && inst->enabled &&
@@ -1547,7 +1584,10 @@ void output_rings_stamp_silence_ahead(void) {
             audio_i2s_instance_t *inst = i2s_instance_ptrs[i];
             if (inst && inst->ring && inst->enabled)
                 audio_i2s_ring_silence_pump(inst, PICO_AUDIO_I2S_RING_FRAMES);
-        } else {
+	} else if (output_types[i] == OUTPUT_TYPE_PWM) {
+		//public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[i];
+	        //pwm_output_insert_silence(inst, PICO_AUDIO_I2S_RING_FRAMES);	
+	} else {
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (inst && inst->ring && inst->enabled)
                 audio_spdif_ring_silence_pump(inst, PICO_AUDIO_SPDIF_RING_FRAMES);
@@ -1596,6 +1636,7 @@ uint32_t output_rings_stall_nvic_mask(void) {
 }
 
 void output_rings_stall_begin(void) {
+    pwm_outputs_reset_and_mute();	
     if (stall_alarm < 0 || stall_depth++ != 0) return;
     output_rings_stamp_silence_ahead();
     timer_hw_t *t = PICO_DEFAULT_TIMER_INSTANCE();
@@ -1627,6 +1668,9 @@ void output_rings_silence_mark_arm(uint32_t extra_frames) {
         if (output_types[i] == OUTPUT_TYPE_I2S) {
             audio_i2s_instance_t *inst = i2s_instance_ptrs[i];
             if (inst && inst->ring) wr = inst->wr_frames;
+	} else if (output_types[i] == OUTPUT_TYPE_PWM) {
+	    public_pwm_output_instance_t  *inst = public_pwm_output_instance_ptrs[i];
+	    wr = pwm_output_get_rx_samples(inst);	
         } else {
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (inst && inst->ring) wr = inst->wr_frames;
@@ -1644,6 +1688,10 @@ bool output_rings_silence_mark_reached(void) {
             if (!inst || !inst->ring || !inst->enabled) continue;
             wr = inst->wr_frames;
             consumed = audio_i2s_ring_consumed_frames(inst);
+	} else if (output_types[i] == OUTPUT_TYPE_PWM) {
+	    public_pwm_output_instance_t  *inst = public_pwm_output_instance_ptrs[i];
+	    if(!inst) continue;
+            consumed = pwm_output_get_consumed_samples(inst);	    
         } else {
             audio_spdif_instance_t *inst = spdif_instance_ptrs[i];
             if (!inst || !inst->ring || !inst->enabled) continue;
@@ -1665,7 +1713,11 @@ int32_t output_ring_fill_signed(uint slot) {
         audio_i2s_instance_t *inst = i2s_instance_ptrs[slot];
         if (!inst || !inst->ring || !inst->enabled) return 0;
         return (int32_t)(inst->wr_frames - audio_i2s_ring_consumed_frames(inst));
-    }
+    } else if (output_types[slot] == OUTPUT_TYPE_PWM) {
+	public_pwm_output_instance_t  *inst = public_pwm_output_instance_ptrs[slot];
+	if(!inst) return 0;
+	return (int32_t) pwm_output_get_queued_samples(inst, false);
+    }	
     audio_spdif_instance_t *inst = spdif_instance_ptrs[slot];
     if (!inst || !inst->ring || !inst->enabled) return 0;
     return (int32_t)(inst->wr_frames - audio_spdif_ring_consumed_frames(inst));
@@ -1685,6 +1737,9 @@ static bool slot_ring_fill(uint slot, uint32_t *fill_frames) {
         audio_i2s_instance_t *inst = i2s_instance_ptrs[slot];
         if (!inst || !inst->ring) return false;
         *fill_frames = audio_i2s_ring_fill_frames(inst);
+    } else if (output_types[slot] == OUTPUT_TYPE_PWM) {
+        public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[slot];
+	*fill_frames = pwm_output_get_queued_samples(inst, false);    
     } else {
         audio_spdif_instance_t *inst = spdif_instance_ptrs[slot];
         if (!inst || !inst->ring) return false;
@@ -1711,6 +1766,9 @@ void get_slot_consumer_stats(uint slot, uint *cons_free, uint *cons_prepared, ui
     *cons_free = SLOT_FILL_MAX_BUCKETS - buckets;
     if (output_types[slot] == OUTPUT_TYPE_I2S) {
         *playing = (i2s_instance_ptrs[slot] && i2s_instance_ptrs[slot]->enabled) ? 1 : 0;
+    } else if (output_types[slot] == OUTPUT_TYPE_PWM) {
+        public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[slot];
+        *playing = pwm_output_get_running(inst) ? 1 : 0; 
     } else {
         *playing = (spdif_instance_ptrs[slot] && spdif_instance_ptrs[slot]->enabled) ? 1 : 0;
     }
@@ -1740,20 +1798,21 @@ DSP_TIME_CRITICAL
 float get_slot_consumer_fill_frac(uint slot) {
     if (output_type_switch_in_progress) return -1.0f;
 
-    uint32_t produced, consumed;
+    uint32_t queued;
     if (output_types[slot] == OUTPUT_TYPE_I2S) {
         audio_i2s_instance_t *inst = i2s_instance_ptrs[slot];
         if (!inst || !inst->ring) return -1.0f;
-        produced = inst->snap_produced_frames;
-        consumed = inst->snap_consumed_frames;
+        queued  = inst->snap_produced_frames - inst->snap_consumed_frames;
+    } else if (output_types[slot] == OUTPUT_TYPE_PWM) {
+	public_pwm_output_instance_t *inst = public_pwm_output_instance_ptrs[slot];
+        queued = pwm_output_get_queued_samples(inst, false);  	
     } else {
         audio_spdif_instance_t *inst = spdif_instance_ptrs[slot];
         if (!inst || !inst->ring) return -1.0f;
-        produced = inst->snap_produced_frames;
-        consumed = inst->snap_consumed_frames;
+	queued  = inst->snap_produced_frames - inst->snap_consumed_frames;
     }
-    return (float)(int32_t)(produced - consumed) *
-           (1.0f / (float)SLOT_FILL_FRAMES_PER_BUCKET);
+    float ret = (float)(int32_t)(queued) * (1.0f / (float)SLOT_FILL_FRAMES_PER_BUCKET);
+    return ret;
 }
 
 // Servo-critical: update slot-0 fill every packet with minimal work.

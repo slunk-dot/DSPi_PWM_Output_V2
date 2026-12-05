@@ -105,6 +105,22 @@ static uint16_t adat_slip_count;
 static uint32_t adat_last_notified_state = 0xFFFFFFFF;
 
 
+#ifndef __vcvta_s32_f32
+inline int32_t __vcvta_s32_f32(float x) {
+    int32_t result; 
+    __asm__ volatile (
+        "vcvta.s32.f32 s0, %1 \n\t" 
+        "vmov %0, s0"               
+        : "=r" (result)             
+        : "t" (x)                   
+        : "s0"                    
+    );
+    return result;
+}
+#define __vcvta_s32_f32
+#endif  
+
+
 // ---------------------------------------------------------------------------
 // Frame construction
 // ---------------------------------------------------------------------------
@@ -478,7 +494,9 @@ void adat_output_push_block(const out_s24_t (*bufs)[192], uint32_t sample_count)
     uint32_t lvl = adat_line_level;
     for (uint32_t i = 0; i < sample_count; i++) {
         int32_t s[8];
-        for (int ch = 0; ch < 8; ch++) s[ch] = bufs[ch][i];
+        for (int ch = 0; ch < 8; ch++) s[ch] = __vcvta_s32_f32(bufs[ch][i]);
+
+
         lvl = adat_encode_frame(&adat_ring[wf * ADAT_FRAME_WORDS], s, lvl);
         if (++wf == ADAT_RING_FRAMES) wf = 0;
     }

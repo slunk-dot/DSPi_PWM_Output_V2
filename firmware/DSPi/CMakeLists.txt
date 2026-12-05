@@ -109,6 +109,12 @@ add_executable(DSPi
     usb_feedback_controller.c
     usb_feedback_controller.h
     tusb_config.h
+    dspi_log.c
+    dspi_log.h
+    pwm_output.c
+    pwm_output.h
+    pwm_output/pwm_dyn_load.c
+    pwm_output/pwm_dyn_load.h
 )
 
 if (PICO_PLATFORM STREQUAL "rp2040")
@@ -159,11 +165,15 @@ endif()
 # scripts/check_ram_placement.py enforces the hot-symbol placement.
 pico_set_binary_type(DSPi default)
 
+
 if (PICO_PLATFORM STREQUAL "rp2040")
     pico_set_linker_script(DSPi ${CMAKE_CURRENT_SOURCE_DIR}/memmap_dspi_rp2040_xip.ld)
 else()
     pico_set_linker_script(DSPi ${CMAKE_CURRENT_SOURCE_DIR}/memmap_dspi_rp2350_xip.ld)
 endif()
+
+pico_include_in_generated_section(DSPi post_text ${CMAKE_CURRENT_SOURCE_DIR}/pwm_output/i_pwm_sections.ld)
+pico_include_in_generated_section(DSPi post_text ${CMAKE_CURRENT_SOURCE_DIR}/pwm_output/f_pwm_sections.ld)
 
 pico_generate_pio_header(DSPi ${CMAKE_CURRENT_SOURCE_DIR}/i2s_input.pio)
 pico_generate_pio_header(DSPi ${CMAKE_CURRENT_SOURCE_DIR}/adat_input.pio)
@@ -171,6 +181,10 @@ pico_generate_pio_header(DSPi ${CMAKE_CURRENT_SOURCE_DIR}/adat_input.pio)
 target_include_directories(DSPi PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_BINARY_DIR}/generated
+)
+
+add_subdirectory(
+    ${CMAKE_CURRENT_SOURCE_DIR}/pwm_output
 )
 
 # Git build stamp, regenerated on EVERY build so the header tracks the
@@ -185,7 +199,9 @@ add_custom_target(dspi_build_info
     BYPRODUCTS ${BUILD_INFO_HEADER}
     COMMENT "Stamping git build info"
     VERBATIM)
-add_dependencies(DSPi dspi_build_info)
+add_dependencies(DSPi dspi_build_info i_pwm_dynamic_modules f_pwm_dynamic_modules)
+
+
 
 target_compile_definitions(DSPi PRIVATE
     AUDIO_FREQ_MAX=48000
@@ -221,9 +237,32 @@ target_link_libraries(DSPi
     pico_audio_i2s_multi
     pico_spdif_rx
     tinyusb_device
+    "LINKER:--whole-archive"
+    f_pwm_dynamic_modules
+    i_pwm_dynamic_modules
+    "LINKER:--no-whole-archive"    
 )
+
+#target_link_libraries(DSPi 
+#    PRIVATE 
+#    "LINKER:--whole-archive" 
+#    f_pwm_dynamic_modules 
+#    i_pwm_dynamic_modules 
+#    "LINKER:--no-whole-archive"
+#)
+
+
+#target_link_options(DSPi PRIVATE
+#    "-Wl,--whole-archive"
+#    "$<TARGET_FILE:f_pwm_dynamic_modules>"
+#    "$<TARGET_FILE:i_pwm_dynamic_modules>"
+#    "-Wl,--no-whole-archive"
+#)
+
 
 # Debug UART removed; GPIO 16/17 are freed for the UART control interface.
 pico_enable_stdio_uart(DSPi 0)
 
 pico_add_extra_outputs(DSPi)
+
+pico_add_dis_output_src(DSPi)

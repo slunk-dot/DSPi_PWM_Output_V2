@@ -32,7 +32,6 @@
 #include "usb_audio.h"
 
 #include "audio_clock_div.h"
-
 // Loop B gains, re-derived 2026-07-23 for the sample-granular fill signal
 // (get_slot_consumer_fill_frac; see that function for what it measures).
 //
@@ -144,7 +143,6 @@ void input_servo_apply(float actual_freq, int fill_slot) {
     if (ppm > diag_servo.ppm_max) diag_servo.ppm_max = ppm;
     diag_servo.ticks++;
 #endif
-
     soft_vcxo_set_ppm(ppm);
 }
 

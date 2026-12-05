@@ -40,6 +40,7 @@ uint8_t pdm_get_ring_fill_pct(void);
 extern volatile Core1Mode core1_mode;
 extern Core1EqWork core1_eq_work;
 extern volatile bool pdm_enabled;
+extern volatile bool pwm_do_work; 
 
 // Free sample slots in the PDM push queue (see pdm_generator.c), and whether
 // Core 1 is draining it; ring admission counts the queue only while it is.

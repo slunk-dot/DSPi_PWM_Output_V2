@@ -29,7 +29,7 @@ extern volatile uint32_t nominal_feedback_10_14;
 // CONFIGURATION
 // ----------------------------------------------------------------------------
 
-#define ENABLE_SUB 1
+#define ENABLE_SUB 0
 
 // S/PDIF Output Pins
 #undef PICO_AUDIO_SPDIF_PIN
@@ -693,10 +693,11 @@ typedef struct __attribute__((packed)) {
 
 // Output type identifiers
 #define OUTPUT_TYPE_SPDIF           0
-#define OUTPUT_TYPE_I2S             1
+#define OUTPUT_TYPE_I2S             2
+#define OUTPUT_TYPE_PWM	            1		
 
 // I2S default pins
-#define PICO_I2S_BCK_PIN            14   // BCK; LRCLK = BCK + 1 = GPIO 15
+#define PICO_I2S_BCK_PIN            2   // BCK; LRCLK = BCK + 1 = GPIO 15
 
 // Default slave-mode clock pair for SPLIT clock-pin mode (dormant in UNIFIED
 // mode).  Nearest sequential pair to BCK/LRCLK that no other feature defaults
@@ -760,9 +761,7 @@ typedef struct __attribute__((packed)) {
 // Output slot rings: RP2040 lacks ENDLESS-mode DMA, so each slot's
 // free-running ring needs a reload partner channel (slot i uses
 // OUTPUT_SLOT_RELOAD_DMA_BASE + i). RP2350 uses ENDLESS mode, no partner.
-#if !PICO_RP2350
 #define OUTPUT_SLOT_RELOAD_DMA_BASE 6
-#endif
 
 // Clock / audio-path diagnostics (clock_diag.c and the statics it reads in
 // soft_vcxo.c, input_servo.c, spdif_input.c): set by the DSPI_CLOCK_DIAG CMake
